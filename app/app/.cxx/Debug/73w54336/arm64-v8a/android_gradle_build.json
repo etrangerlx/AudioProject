@@ -1,0 +1,40 @@
+{
+  "buildFiles": [
+    "/home/leixian/workspaces/projects/Audio_APP/app/app/src/main/cpp/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/home/leixian/workspaces/projects/Audio_APP/android-sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/home/leixian/workspaces/projects/Audio_APP/app/app/.cxx/Debug/73w54336/arm64-v8a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/home/leixian/workspaces/projects/Audio_APP/android-sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/home/leixian/workspaces/projects/Audio_APP/app/app/.cxx/Debug/73w54336/arm64-v8a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "asr_jni::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "arm64-v8a",
+      "artifactName": "asr_jni",
+      "output": "/home/leixian/workspaces/projects/Audio_APP/app/app/build/intermediates/cxx/Debug/73w54336/obj/arm64-v8a/libasr_jni.so",
+      "runtimeFiles": [
+        "/home/leixian/workspaces/projects/Audio_APP/app/app/src/main/jniLibs/arm64-v8a/libMNN.so"
+      ]
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "/home/leixian/workspaces/projects/Audio_APP/android-sdk/ndk/25.1.8937393/toolchains/llvm/prebuilt/linux-x86_64/bin/clang.lld",
+      "cppCompilerExecutable": "/home/leixian/workspaces/projects/Audio_APP/android-sdk/ndk/25.1.8937393/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++.lld"
+    }
+  },
+  "cFileExtensions": [],
+  "cppFileExtensions": [
+    "cpp"
+  ]
+}

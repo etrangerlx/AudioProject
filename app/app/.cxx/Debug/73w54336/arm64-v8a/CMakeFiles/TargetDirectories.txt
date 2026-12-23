@@ -1,0 +1,3 @@
+/home/leixian/workspaces/projects/Audio_APP/app/app/.cxx/Debug/73w54336/arm64-v8a/CMakeFiles/asr_jni.dir
+/home/leixian/workspaces/projects/Audio_APP/app/app/.cxx/Debug/73w54336/arm64-v8a/CMakeFiles/edit_cache.dir
+/home/leixian/workspaces/projects/Audio_APP/app/app/.cxx/Debug/73w54336/arm64-v8a/CMakeFiles/rebuild_cache.dir

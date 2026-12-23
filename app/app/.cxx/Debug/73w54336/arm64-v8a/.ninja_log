@@ -1,0 +1,5 @@
+# ninja log v7
+1	682	1798033810732580929	CMakeFiles/asr_jni.dir/jni_asr.cpp.o	9b94b48a85263b0
+2	839	1798033810733580938	CMakeFiles/asr_jni.dir/home/leixian/workspaces/projects/Audio_APP/sdk/src/fbank.cpp.o	60436c363241efc6
+1	1092	1798033810732580929	CMakeFiles/asr_jni.dir/home/leixian/workspaces/projects/Audio_APP/sdk/src/asr_sdk.cpp.o	58554d45a9cdefe6
+1092	1126	1798033811823590809	/home/leixian/workspaces/projects/Audio_APP/app/app/build/intermediates/cxx/Debug/73w54336/obj/arm64-v8a/libasr_jni.so	3a4c03fb2d5c2a45

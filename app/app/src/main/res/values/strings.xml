@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">语音识别</string>
+    <string name="btn_record">开始录音</string>
+    <string name="btn_stop">停止录音</string>
+    <string name="btn_sample">识别示例音频</string>
+    <string name="status_loading">引擎加载中…</string>
+    <string name="status_ready">引擎就绪，请开始录音</string>
+    <string name="status_recording">录音中…（再次点击停止，最长 30 秒）</string>
+    <string name="status_no_permission">未授予录音权限</string>
+    <string name="status_reading_sample">读取示例音频…</string>
+    <string name="status_infer">识别中（%1$d 采样点）…</string>
+    <string name="status_done">识别完成，耗时 %1$d ms</string>
+    <string name="status_load_failed">引擎加载失败：%1$s</string>
+    <string name="status_record_error">录音出错：%1$s</string>
+    <string name="result_empty">未识别到语音</string>
+    <string name="msg_engine_not_ready">引擎尚未就绪</string>
+</resources>
