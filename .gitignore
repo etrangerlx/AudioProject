@@ -1,0 +1,17 @@
+# 工具链与构建产物（体积大，不入库）
+android-sdk/
+.tools/
+.build/
+build/
+app/app/build/
+app/.gradle/
+app/local.properties
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.iml
+
+# 临时文件
+*.log
+/tmp/
