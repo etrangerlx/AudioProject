@@ -4,8 +4,12 @@ android-sdk/
 .build/
 build/
 app/app/build/
+app/app/.cxx/
 app/.gradle/
 app/local.properties
+
+# Python
+__pycache__/
 
 # IDE / 编辑器
 .idea/
