@@ -1,0 +1,256 @@
+# Audio_APP — Android 离线中文语音识别
+
+基于 MNN 的端侧 ASR：将 Conformer-CTC ONNX 模型转换为 MNN 格式，封装 C++ 推理 SDK，并在 Android App 中实现麦克风录音与本地文字识别展示。
+
+```
+ONNX 模型 ──MNNConvert──> asr_ctc.mnn ──> C++ SDK (fbank + CMVN + MNN 推理 + CTC 解码)
+                                              │
+                        ┌─────────────────────┴──────────────────┐
+                  宿主 asr_cli（wav → 文本）              Android App（录音 → 文字）
+```
+
+## 目录结构
+
+```
+Audio_APP/
+├── CMakeLists.txt              # 宿主构建入口（ras_sdk 静态库 + asr_cli）
+├── sdk/
+│   ├── include/asr_sdk.h       # 对外 C API（宿主 CLI 与 Android JNI 共用）
+│   └── src/                    # fbank 前端、MNN 推理、CTC 解码
+├── tools/asr_cli.cpp           # 命令行识别工具
+├── scripts/                    # 转换 / 构建 / 验证脚本
+├── models/                     # asr_ctc.mnn、vocab.txt、deploy_config.json
+├── app/                        # Android 工程（Gradle 7.5 + AGP 7.4.2）
+└── android-sdk/                # 工程内 SDK（platforms/build-tools/cmake/ndk/jdk17）
+```
+
+## 1. 环境配置
+
+宿主机家目录不可写，所有工具链安装在**工程目录内**（`android-sdk/`、`.tools/`）。
+
+### 1.1 Android SDK / NDK
+
+| 组件 | 版本 | 位置 |
+| --- | --- | --- |
+| platform | android-33 | `android-sdk/platforms/android-33` |
+| build-tools | 33.0.2 | `android-sdk/build-tools/33.0.2` |
+| cmake | 3.22.1 | `android-sdk/cmake/3.22.1`（含 ninja，需 `cmake-data` 提供 Modules） |
+| NDK | 25.1.8937393 (r25b) | `android-sdk/ndk/25.1.8937393` |
+| JDK | 17.0.21 | `android-sdk/jdk17`（Gradle 运行用） |
+| Gradle | 7.5 | `.tools/gradle-7.5` |
+
+由于 `sdkmanager` 需要 JDK 17 且家目录不可写，实际采用**官方 zip 直链 + 解压**方式安装：
+
+```bash
+# platform / build-tools / cmake-data（示例）
+curl -sSL -o /tmp/platform33.zip https://dl.google.com/android/repository/platform-33_r02.zip
+curl -sSL -o /tmp/bt33.zip      https://dl.google.com/android/repository/build-tools_r33.0.2-linux.zip
+curl -sSL -o /tmp/cmake-data.deb https://mirrors.aliyun.com/ubuntu/pool/main/c/cmake/cmake-data_3.22.1-1ubuntu1.22.04.2_all.deb
+# NDK r25b
+curl -sSL -o /tmp/ndk25.zip https://dl.google.com/android/repository/android-ndk-r25b-linux.zip
+# cmake 二进制本体（Ubuntu deb）与 ninja（PyPI wheel）
+```
+
+解压布局：platform zip 顶层 `android-13/` 改名为 `platforms/android-33`；build-tools 同理改为 `33.0.2`；Ubuntu `cmake_3.22.1` deb 提供 `bin/cmake`，`cmake-data` deb 提供 `share/cmake-3.22`（缺它报 `Could not find CMAKE_ROOT`），ninja 从 `pip --target` 的 wheel 中拷贝到 `cmake/3.22.1/bin/`。
+
+需写入 `android-sdk/licenses/android-sdk-license`（三个 hash），否则 AGP 拒绝构建：
+
+```
+24333f8a63b6825ea9c5514f83c2829b004d1fee
+8933bad161af4178b1185d1a37fbf41ef5c9babb
+d56f5187479451eabf01fb78af6dfcb131a6481e
+```
+
+### 1.2 Python 参考环境（验证用）
+
+使用 conda 子环境 `env_MNN`（`/home/leixian/workspaces/software/miniconda3`），已含 numpy / torch(CPU) / onnxruntime；torchaudio 用 `--target` 补充，不污染环境：
+
+```bash
+PY=/home/leixian/workspaces/software/miniconda3/envs/env_MNN/bin/python
+$PY -m pip install --target /tmp/pylibs torchaudio --no-deps \
+    --index-url https://download.pytorch.org/whl/cpu
+export PYTHONPATH=/tmp/pylibs   # 运行验证脚本时需要
+```
+
+### 1.3 MNN
+
+- 宿主转换工具与预编译库：`/home/leixian/workspaces/projects/AIInfer/MNN/build`（`MNNConvert`、x86_64 `libMNN.so`）
+- MNN 源码头文件：`/home/leixian/workspaces/projects/AIInfer/MNN/include`
+
+### 1.4 环境自检
+
+```bash
+bash scripts/env_check.sh   # 期望: OK=16 FAIL=0, ENV_CHECK_PASS
+```
+
+## 2. 模型转换（ONNX → MNN）
+
+```bash
+bash scripts/convert_model.sh
+# 默认输入 /home/leixian/workspaces/projects/ASR/models/asr_ctc.onnx
+# 输出 models/asr_ctc.mnn，并复制 vocab.txt / deploy_config.json
+```
+
+模型接口（已实测）：
+
+| 项 | 值 |
+| --- | --- |
+| 输入 | `fbank` float32 `[1, T, 80]`；`input_lengths` int64 `[1]` |
+| 输出 | `log_probs` float32 `[1, T/4, 3317]`；`output_lengths` int64 `[1]` |
+| 词表 | 3317 行，首行 `<blk>`，blank_id = 0 |
+| 下采样 | 两层 stride-2 卷积，输出帧数 = ceil(ceil(T/2)/2) |
+
+数值校验（ONNX Runtime 为基准）：
+
+```bash
+export PYTHONPATH=/tmp/pylibs
+WAV=/media/leixian/Ventoy/DataSets/asr_datasets/ST-CMDS-20170001_1-OS/20170001P00035A0006.wav
+export LD_LIBRARY_PATH=/home/leixian/workspaces/projects/AIInfer/MNN/build
+./build/asr_cli --model models/asr_ctc.mnn --vocab models/vocab.txt \
+    --wav "$WAV" --dump-logits /tmp/mnn_logits.bin
+$PY scripts/verify_logits.py --cpp /tmp/mnn_logits.bin --wav "$WAV"
+# 期望: top10-candidate 区 max_abs_diff ≤ 1e-3（实测 9.1e-5），argmax 无失配
+```
+
+注：log_softmax 深尾部（log_prob < -30 的极小概率项）浮点实现差异可达 3e-3 量级，对解码无影响，不纳入校验。
+
+## 3. C++ SDK 封装
+
+### 3.1 前端（与训练侧严格对齐）
+
+`sdk/src/fbank.cpp` 实现 Kaldi 风格 80 维 fbank：
+
+- 采样率 16000，帧长 25ms（400 点）/ 帧移 10ms（160 点），`snip_edges=true`
+- 去直流 → 预加重 0.97（Kaldi 语义：首样本同样处理）→ Povey 窗（0.85 次幂）
+- 512 点 FFT（double 内部精度）→ 非归一化功率谱
+- mel 滤波器：`low_freq=20`、`high_freq=0`(Nyquist)、线性 mel 域 `1127*ln(1+f/700)` 等距三角
+- `log(max(energy, 1.19209e-07))`（float32 eps）
+- 语句级 CMVN：`(x-mean)/max(σ,1e-5)`，σ 为**无偏**标准差（n-1），单帧跳过
+
+校验（与 `torchaudio.compliance.kaldi.fbank` 同参数对比）：
+
+```bash
+./build/asr_cli ... --dump-fbank /tmp/cpp_fbank.bin
+$PY scripts/verify_fbank.py --cpp /tmp/cpp_fbank.bin --wav "$WAV"
+# 期望: max_abs_diff ≤ 1e-3（实测 7.7e-4），帧数一致
+```
+
+### 3.2 对外 C API
+
+```c
+typedef struct AsrEngine AsrEngine;
+
+AsrEngine* asr_create(const char* mnnPath, const char* vocabPath, int numThreads);
+AsrEngine* asr_create_from_buffer(const void* mnnBuf, size_t mnnSize,   // Android assets 用
+                                  const char* vocabData, size_t vocabLen, int numThreads);
+const char* asr_recognize_pcm16(AsrEngine* h, const short* pcm, int numSamples, int sampleRate);
+void  asr_free_text(const char* text);
+const char* asr_last_error(AsrEngine* h);
+int   asr_debug_fbank(AsrEngine* h, const short* pcm, int numSamples,
+                      int sampleRate, float** outFeats);
+int   asr_debug_logits(AsrEngine* h, const short* pcm, int numSamples,
+                       int sampleRate, float** outFrames, int* outVocab);
+void  asr_destroy(AsrEngine* h);
+```
+
+- 输入 16-bit 单声道 PCM；`sampleRate` 非 16k 时内部线性重采样
+- 输出 UTF-8 中文文本；文本由引擎持有，`asr_free_text` 为空操作（兼容保留）
+- 引擎非线程安全，App 侧单线程（单 executor）调用
+- `asr_create_from_buffer` 中 MNN 不持有 buffer，SDK 内部保活拷贝
+
+### 3.3 宿主构建与使用
+
+```bash
+cmake -S . -B build -DMNN_ROOT=/home/leixian/workspaces/projects/AIInfer/MNN \
+      -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j16
+
+export LD_LIBRARY_PATH=/home/leixian/workspaces/projects/AIInfer/MNN/build
+./build/asr_cli --model models/asr_ctc.mnn --vocab models/vocab.txt --wav test.wav
+./build/asr_cli ... --pcm raw.pcm --sr 16000          # 原始 PCM
+./build/asr_cli ... --wav test.wav --dump-fbank f.bin # 调试: 导出特征
+./build/asr_cli ... --wav test.wav --dump-logits l.bin# 调试: 导出 log_probs
+```
+
+### 3.4 样本一致性验证
+
+```bash
+$PY scripts/verify_samples.py --num 5   # C++ vs Python(ONNX) 文本对比
+bash scripts/verify_all.sh              # fbank + logits + 文本 一键验证
+```
+
+实测：5/5 样本文本完全一致（字符错误率 0）。
+
+## 4. Android App
+
+### 4.1 交叉编译 MNN（arm64-v8a）
+
+```bash
+bash scripts/build_mnn_android.sh
+# 产物 app/app/src/main/jniLibs/arm64-v8a/libMNN.so
+# 参数: ANDROID_ABI=arm64-v8a, API 24, ARM82=ON, OPENCL=OFF, CONVERTER=OFF
+# 注: MNN 源码 Arm82Functions.cpp 缺 <cmath>，脚本以 -DCMAKE_CXX_FLAGS="-include cmath" 注入，不改 MNN 源码
+```
+
+### 4.2 真机 asr_cli（SDK 侧真机证据，可选）
+
+```bash
+bash scripts/build_asr_cli_android.sh   # .build/asr_cli-android/asr_cli (arm64-v8a)
+adb shell mkdir -p /data/local/tmp/asr
+adb push app/app/src/main/jniLibs/arm64-v8a/libMNN.so .build/asr_cli-android/asr_cli \
+         models/asr_ctc.mnn models/vocab.txt app/app/src/main/assets/test.wav /data/local/tmp/asr/
+adb shell "cd /data/local/tmp/asr && chmod +x asr_cli && \
+           LD_LIBRARY_PATH=/data/local/tmp/asr ./asr_cli --model asr_ctc.mnn --vocab vocab.txt --wav test.wav"
+```
+
+### 4.3 构建 App
+
+```bash
+cd app
+JAVA_HOME=/home/leixian/workspaces/projects/Audio_APP/android-sdk/jdk17 \
+    ../.tools/gradle-7.5/bin/gradle assembleDebug
+# 产物 app/app/build/outputs/apk/debug/app-debug.apk
+```
+
+JNI 层（`app/app/src/main/cpp/jni_asr.cpp`）：从 assets 读 `asr_ctc.mnn` / `vocab.txt` 后经 `asr_create_from_buffer` **内存加载、不落盘**；另提供 `nativeReadWavAsset` 解析 assets 示例 wav。
+
+### 4.4 安装与验证
+
+```bash
+adb install -r app/app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.audio.asr/.MainActivity
+```
+
+> ColorOS 需在手机上确认“USB 安装”；录音权限由 App 运行时申请（adb 代授被拒）。
+
+App 功能：
+
+- **开始录音 / 停止录音**：`AudioRecord`，MIC 源，16kHz 单声道 PCM16，上限 30s 自动停止
+- **识别示例音频**：debug 版入口，识别 assets 内 `test.wav`（与录音同一条链路）
+- 状态行：引擎加载中 / 就绪 / 失败原因 / 识别耗时；结果区显示中文文本，空结果提示“未识别到语音”
+
+真机实测（设备 1dcb4d68，Android 14）：
+
+| 场景 | 结果 | 耗时 |
+| --- | --- | --- |
+| 引擎加载（assets 内存加载） | 就绪 | — |
+| 示例音频识别 | 文本与参考完全一致 | 30ms |
+| 麦克风录音 → 识别展示 | 正常输出（环境音为乱码属 CTC 无 VAD 正常现象），不崩溃 | 115ms |
+
+## 5. 常见问题
+
+| 现象 | 原因 / 解决 |
+| --- | --- |
+| Gradle 报 `Could not find CMAKE_ROOT` | `android-sdk/cmake/3.22.1/share/cmake-3.22` 缺失（cmake-data 未装） |
+| Gradle 报 `Could not find ninja` | `android-sdk/cmake/3.22.1/bin/ninja` 缺失（PyPI ninja wheel 拷入） |
+| `JdkImageTransform` 失败 | JDK 11 jlink bug，改用工程内 JDK 17 运行 Gradle |
+| `licenses` 校验失败 | 写入 `android-sdk/licenses/android-sdk-license` 三个 hash |
+| MNN 交叉编译 `std::sqrt` 报错 | `-DCMAKE_CXX_FLAGS="-include cmath"`（build_mnn_android.sh 已含） |
+| verify 脚本输出混入 MNN 库信息 | MNN 打印进 stdout，脚本取最后一行为识别文本 |
+
+## 6. 依赖与外部资源（只读引用，不修改）
+
+- MNN 源码/转换工具：`/home/leixian/workspaces/projects/AIInfer/MNN`
+- ONNX 模型与词表：`/home/leixian/workspaces/projects/ASR`
+- 测试音频：ST-CMDS（`/media/leixian/Ventoy/DataSets/asr_datasets/`）
+- conda 参考环境：`env_MNN`
