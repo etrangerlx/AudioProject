@@ -1,0 +1,10 @@
+{
+  "onnx": "/home/leixian/workspaces/projects/ASR/models/asr_ctc.onnx",
+  "vocab": "/home/leixian/workspaces/projects/ASR/data/vocab.txt",
+  "feat_dim": 80,
+  "frame_length_ms": 25,
+  "frame_shift_ms": 10,
+  "sample_rate": 16000,
+  "subsample_factor": 4,
+  "blank_id": 0
+}
