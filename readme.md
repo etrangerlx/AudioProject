@@ -212,6 +212,13 @@ JAVA_HOME=/home/leixian/workspaces/projects/Audio_APP/android-sdk/jdk17 \
 # 产物 app/app/build/outputs/apk/debug/app-debug.apk
 ```
 
+本机（无预装工具链）构建：`android-sdk/` 内含 platform-33 / build-tools 33.0.2 / NDK r25b / platform-tools；`app/repo-init.gradle` 将 google/central 仓库替换为 `dl.google.com` 与腾讯镜像（maven.google.com 直连超时）：
+
+```bash
+cd app && JAVA_HOME=<jdk17> <gradle-7.5>/bin/gradle -I repo-init.gradle \
+    -PMNN_SRC_DIR=/workspace/project/MNN assembleDebug
+```
+
 JNI 层（`app/app/src/main/cpp/jni_asr.cpp`）：从 assets 读 `asr_ctc.mnn` / `vocab.txt` 后经 `asr_create_from_buffer` **内存加载、不落盘**；另提供 `nativeReadWavAsset` 解析 assets 示例 wav。
 
 ### 4.4 安装与验证
@@ -225,7 +232,9 @@ adb shell am start -n com.audio.asr/.MainActivity
 
 App 功能：
 
-- **开始录音 / 停止录音**：`AudioRecord`，MIC 源，16kHz 单声道 PCM16，上限 30s 自动停止
+- **实时波形展示**：自定义 `WaveformView`，进入界面即常驻 `AudioRecord`（onResume 启动 / onPause 停止），每 100ms 帧计算 RMS 振幅（×4 归一化限幅），滚动柱状波形持续显示（96dp），无需点击录音
+- **开始录音 / 停止录音**：仅控制是否累积 PCM 用于识别（`capturing` 开关），16kHz 单声道 PCM16，上限 30s 自动停止
+- **AGC 防截断**：音频源用 `VOICE_RECOGNITION`（ASR 标准源，增益平直）；软件 AGC 每 100ms 帧归一 RMS 至 0.12 满量程（增益范围 1/16~8，峰值限幅 0.95），音量突增立即压低、回落缓慢释放，避免大音量削波致 fbank 特征失真、CTC 提前截断
 - **识别示例音频**：debug 版入口，识别 assets 内 `test.wav`（与录音同一条链路）
 - 状态行：引擎加载中 / 就绪 / 失败原因 / 识别耗时；结果区显示中文文本，空结果提示“未识别到语音”
 
@@ -236,6 +245,7 @@ App 功能：
 | 引擎加载（assets 内存加载） | 就绪 | — |
 | 示例音频识别 | 文本与参考完全一致 | 30ms |
 | 麦克风录音 → 识别展示 | 正常输出（环境音为乱码属 CTC 无 VAD 正常现象），不崩溃 | 115ms |
+| 实时波形（设备 3B6F6BE8GCL06067，PLC110） | 录音时蓝色柱状波形随语音滚动，静音显示中轴圆点，识别正常 | 21ms |
 
 ## 5. 常见问题
 
