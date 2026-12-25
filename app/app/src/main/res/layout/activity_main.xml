@@ -26,6 +26,13 @@
         android:layout_marginTop="8dp"
         android:text="@string/btn_sample" />
 
+    <com.audio.asr.WaveformView
+        android:id="@+id/waveform"
+        android:layout_width="match_parent"
+        android:layout_height="96dp"
+        android:layout_marginTop="16dp"
+        android:background="#11000000" />
+
     <TextView
         android:id="@+id/result_text"
         android:layout_width="match_parent"

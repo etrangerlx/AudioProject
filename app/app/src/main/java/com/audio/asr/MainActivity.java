@@ -27,6 +27,7 @@ public class MainActivity extends AppCompatActivity {
 
     private TextView statusText;
     private TextView resultText;
+    private WaveformView waveformView;
     private Button recordBtn;
     private Button sampleBtn;
 
@@ -46,6 +47,7 @@ public class MainActivity extends AppCompatActivity {
         resultText = findViewById(R.id.result_text);
         recordBtn = findViewById(R.id.btn_record);
         sampleBtn = findViewById(R.id.btn_sample);
+        waveformView = findViewById(R.id.waveform);
 
         recordBtn.setOnClickListener(v -> {
             if (recording) stopRecording();
@@ -120,6 +122,7 @@ public class MainActivity extends AppCompatActivity {
         recordBtn.setText(R.string.btn_stop);
         statusText.setText(R.string.status_recording);
         resultText.setText("");
+        waveformView.reset();
 
         final long deadline = System.currentTimeMillis() + MAX_RECORD_MS;
         recordThread = new Thread(() -> {
@@ -132,6 +135,7 @@ public class MainActivity extends AppCompatActivity {
                     synchronized (buf) {
                         for (int i = 0; i < n; ++i) buf.add(chunk[i]);
                     }
+                    waveformView.addPcmFrame(chunk, 0, n);
                 }
             }
             if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
