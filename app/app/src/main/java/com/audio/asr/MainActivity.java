@@ -133,7 +133,7 @@ public class MainActivity extends AppCompatActivity {
                     getString(R.string.status_record_error, "minBufferSize<=0")));
             return;
         }
-        final AudioRecord r = new AudioRecord(MediaRecorder.AudioSource.MIC,
+        final AudioRecord r = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 minBuf * 4);
         if (r.getState() != AudioRecord.STATE_INITIALIZED) {
@@ -159,6 +159,7 @@ public class MainActivity extends AppCompatActivity {
         while (micRunning) {
             final int n = r.read(chunk, 0, chunk.length);
             if (n > 0) {
+                agcApply(chunk, n);
                 waveformView.addPcmFrame(chunk, 0, n);
                 if (capturing) {
                     synchronized (pcmLock) {
@@ -177,6 +178,40 @@ public class MainActivity extends AppCompatActivity {
         }
         r.release();
         recorder = null;
+    }
+
+    // ==================== 简易 AGC：快速压低、缓慢释放，避免大音量削波导致识别截断 ====================
+
+    private static final float AGC_TARGET_RMS = 0.12f;   // 目标 RMS（满量程比例）
+    private static final float AGC_MAX_GAIN = 8f;
+    private static final float AGC_MIN_GAIN = 0.0625f;
+    private float agcGain = 1f;
+
+    private void agcApply(final short[] chunk, final int n) {
+        double sum = 0;
+        int peak = 0;
+        for (int i = 0; i < n; ++i) {
+            final int s = chunk[i];
+            sum += (double) s * s;
+            final int a = s < 0 ? -s : s;
+            if (a > peak) peak = a;
+        }
+        final float rms = (float) Math.sqrt(sum / Math.max(1, n)) / 32767f;
+        final float peakF = peak / 32767f;
+        float g = AGC_TARGET_RMS / Math.max(rms, 1e-4f);
+        if (peakF > 1e-4f && g * peakF > 0.95f) g = 0.95f / peakF;  // 峰值限幅
+        g = Math.max(AGC_MIN_GAIN, Math.min(AGC_MAX_GAIN, g));
+        if (g < agcGain) {
+            agcGain = g;                                // 音量突增：立即压低
+        } else {
+            agcGain = Math.min(g, agcGain * 1.05f);     // 音量回落：缓慢释放
+        }
+        for (int i = 0; i < n; ++i) {
+            int v = (int) (chunk[i] * agcGain);
+            if (v > 32767) v = 32767;
+            else if (v < -32768) v = -32768;
+            chunk[i] = (short) v;
+        }
     }
 
     // ==================== 录音控制（仅控制是否累积识别数据） ====================
