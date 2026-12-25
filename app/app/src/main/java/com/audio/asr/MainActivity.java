@@ -29,6 +29,7 @@ public class MainActivity extends AppCompatActivity {
 
     private TextView statusText;
     private TextView resultText;
+    private TextView vadText;
     private WaveformView waveformView;
     private Button recordBtn;
     private Button sampleBtn;
@@ -52,6 +53,7 @@ public class MainActivity extends AppCompatActivity {
 
         statusText = findViewById(R.id.status_text);
         resultText = findViewById(R.id.result_text);
+        vadText = findViewById(R.id.vad_text);
         waveformView = findViewById(R.id.waveform);
         recordBtn = findViewById(R.id.btn_record);
         sampleBtn = findViewById(R.id.btn_sample);
@@ -159,7 +161,12 @@ public class MainActivity extends AppCompatActivity {
         final short[] chunk = new short[1600];  // 100ms
         // SpeexDSP 预处理：10ms 子帧（16k 下 160 点，官方建议 10-20ms），默认开启降噪
         final long dsp = DspJni.nativeDspCreate(SAMPLE_RATE, SAMPLE_RATE / 100);
+        // silero-vad：与识别同链路（降噪 + AGC 后的 PCM）做实时静音检测
+        final long vad = VadJni.nativeVadCreate(getAssets());
         int dspLogCounter = 0;
+        int vadSpeechFrames = 0;   // 连续高于阈值帧数（进入说话需 3 帧 ≈300ms）
+        int vadSilFrames = 0;      // 连续低于阈值帧数（回落静音需 6 帧，防误断）
+        boolean vadSpeech = false;
         while (micRunning) {
             final int n = r.read(chunk, 0, chunk.length);
             if (n > 0) {
@@ -172,6 +179,24 @@ public class MainActivity extends AppCompatActivity {
                         rmsBefore, pcmRms(chunk, n)));
                 agcApply(chunk, n);
                 waveformView.addPcmFrame(chunk, 0, n);
+                // VAD：100ms 帧内切 3 个 512 点块流式推理，带迟滞防抖刷新 UI
+                if (vad != 0) {
+                    final float prob = VadJni.nativeVadProcess(vad, chunk, 0, n);
+                    if (prob >= 0) {
+                        if (prob > 0.5f) { vadSpeechFrames++; vadSilFrames = 0; }
+                        else { vadSilFrames++; vadSpeechFrames = 0; }
+                        if (!vadSpeech && vadSpeechFrames >= 3) vadSpeech = true;
+                        if (vadSpeech && vadSilFrames >= 6) vadSpeech = false;
+                        final boolean speech = vadSpeech;
+                        final float p = prob;
+                        runOnUiThread(() -> {
+                            vadText.setText(speech
+                                    ? getString(R.string.vad_speaking, p)
+                                    : getString(R.string.vad_silence, p));
+                            vadText.setTextColor(speech ? 0xFF1B8A3A : 0xFF888888);
+                        });
+                    }
+                }
                 if (capturing) {
                     synchronized (pcmLock) {
                         for (int i = 0; i < n; ++i) pcmBuf.add(chunk[i]);
@@ -185,6 +210,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (dsp != 0) DspJni.nativeDspDestroy(dsp);
+        if (vad != 0) VadJni.nativeVadDestroy(vad);
         if (r.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
             try { r.stop(); } catch (IllegalStateException ignored) {}
         }

@@ -15,4 +15,7 @@
     <string name="status_record_error">录音出错：%1$s</string>
     <string name="result_empty">未识别到语音</string>
     <string name="msg_engine_not_ready">引擎尚未就绪</string>
+    <string name="vad_init">VAD：初始化中…</string>
+    <string name="vad_speaking">VAD：说话中（概率 %1$.2f）</string>
+    <string name="vad_silence">VAD：静音（概率 %1$.2f）</string>
 </resources>
