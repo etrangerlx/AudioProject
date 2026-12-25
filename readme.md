@@ -237,6 +237,7 @@ App 功能：
 - **开始录音 / 停止录音**：仅控制是否累积 PCM 用于识别（`capturing` 开关），16kHz 单声道 PCM16，上限 30s 自动停止
 - **AGC 防截断**：音频源用 `VOICE_RECOGNITION`（ASR 标准源，增益平直）；软件 AGC 每 100ms 帧归一 RMS 至 0.12 满量程（增益范围 1/16~8，峰值限幅 0.95），音量突增立即压低、回落缓慢释放，避免大音量削波致 fbank 特征失真、CTC 提前截断
 - **SpeexDSP 降噪**：每 100ms 录音帧先经 `speex_preprocess` 噪声抑制（10ms 子帧、默认 -15dB 抑噪），再做 AGC 归一；详见第 5 节
+- **实时 VAD 状态展示**：波形下方 TextView 实时显示 silero-vad 静音检测结果（说话中/静音 + 概率，带迟滞防抖）；详见 6.4 节
 - **识别示例音频**：debug 版入口，识别 assets 内 `test.wav`（与录音同一条链路）
 - 状态行：引擎加载中 / 就绪 / 失败原因 / 识别耗时；结果区显示中文文本，空结果提示“未识别到语音”
 
@@ -274,7 +275,85 @@ bash scripts/build_speexdsp_android.sh          # 默认 arm64-v8a，静态库 +
 
 回声消除（`speex_echo_*`）、重采样（`speex_resampler_*`）、jitter buffer 等模块可按同样方式封装扩展。
 
-## 6. 常见问题
+## 6. silero-vad 评估与实测（Android 静音检测）
+
+### 6.1 项目介绍
+
+[silero-vad](https://github.com/snakers4/silero-vad) 是 Silero 团队开源的预训练语音活动检测（VAD）模型，用于流式语音/静音判别：
+
+- **MIT 许可**，无遥测、无密钥、无过期（`models/silero_vad.LICENSE`）
+- 模型约 2MB（v5 ONNX 2.2MB），支持 8000/16000 Hz，训练语料覆盖 6000+ 语言
+- 单 CPU 线程处理一块音频（30ms+）< 1ms，适合实时流式场景与移动端
+- 以 PyTorch JIT / ONNX 发布，可在任何 PyTorch / ONNX Runtime 支持的平台上运行（含 Android via onnxruntime-android AAR）
+- v5 流式接口：每次喂入 512 样点（32ms@16k）+ 64 样点历史 context（输入共 576 点），内部维护 LSTM state `[2,1,128]` 跨块传递，输出当前块语音概率 `[0,1]`，阈值 0.5 判定
+
+### 6.2 能否在 Android 上运行：**可以**（本工程已真机实测）
+
+两条集成路径：
+
+1. **官方推荐路径**：`com.facebook.soloader` 生态的 onnxruntime-android AAR（maven `com.microsoft.onnxruntime:onnxruntime-android`），直接加载官方 `silero_vad.onnx`，Java/Kotlin 封装流式循环即可，零模型改动。
+2. **本工程 MNN 路径（已实测）**：与现有 ASR 共用 libMNN.so，无需引入第二个推理运行时。
+
+MNN 路径的两个关键改造（`scripts/silero_vad_convert.py` 一步完成）：
+
+- **静态内联消除控制流**：官方 ONNX 主图仅 `Constant/Equal/If` 三个节点，`If` 按 `sr` 在 8k/16k 两个分支间选择（旧版 MNNConvert 报 `These Op Not Support: ONNX::If`；v4 分支内还有 4 层嵌套 If）。将 sr=16000 的 `then_branch` 拷贝进主图并删除 `If`，分支内无嵌套控制流，剩余算子（Conv/Gemm/LSTM 拆解后的标准算子）MNN 全部原生支持
+- **固定输入形状**：v5 ONNX 输入维度标记为 0（动态），MNNConvert 优化器会段错误；固化为 `input [1,576]`、`state [2,1,128]` 后转换通过
+
+另外注意：本工程 `/workspace/project/MNN` 源码已支持 If（12-24 更新），但旧 build 目录里的 MNNConvert 是旧二进制——转换器需与源码匹配，用 `scripts/silero_vad_convert.py` 时指向新编译的 MNNConvert 即可。
+
+### 6.3 实测结果
+
+| 环境 | 推理后端 | 单块耗时(512样本) | 语音段判定 |
+| --- | --- | --- | --- |
+| 宿主 x86_64 | onnxruntime 1.23.2 | 0.09 ms | 0.61s–2.78s |
+| 宿主 x86_64 | MNN（新编 Release） | 0.056 ms | 同上 |
+| 真机 arm64（3B6F6BE8GCL06067） | MNN（`build_mnn_android.sh` 新产物） | 0.081 ms | 同上 |
+
+数值对齐（onnxruntime 为基准，test.wav 105 块逐块对比概率）：
+
+- 内联 ONNX vs 原 v5 ONNX：**max_abs_diff = 0**（逐位一致）
+- MNN（宿主/真机）vs ONNX：max_abs_diff = 3.7e-2（概率域），105 块语音判定（阈值 0.5）**零失配**
+- VAD 决策不受该量级浮点差异影响
+
+复现步骤：
+
+```bash
+# 1. 下载官方模型（github 受限走代理）与 onnx
+curl -sSL -x http://127.0.0.1:7897 -o /tmp/silero_vad.onnx \
+    https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx
+# 2. 内联 + 转 MNN（模型已在 models/silero_vad.mnn，此步为复现）
+/workspace/software/miniconda3/envs/env_MNN/bin/python scripts/silero_vad_convert.py \
+    /tmp/silero_vad.onnx <MNNConvert> models/silero_vad.mnn
+# 3. 流式验证（tools/vad_cli.cpp，宿主/Android 同源码）
+g++ -O2 -std=c++17 tools/vad_cli.cpp -I <MNN源码>/include -L <libMNN目录> -lMNN -o vad_cli
+LD_LIBRARY_PATH=<libMNN目录> ./vad_cli \
+    --model models/silero_vad.mnn --wav app/app/src/main/assets/test.wav
+```
+
+`tools/vad_cli.cpp` 为独立验证工具：读 16k 单声道 wav，按 512+64 context 流式推理，打印每块概率与语音占比；NDK 交叉编译同 `vad_cli` 推真机运行（`/data/local/tmp/asr`）。要点：**state 输出 `stateN` 必须回填为下一块的 `state` 输入**，否则每块概率互相独立、无法形成语音段。
+
+接入 App 录音链路的方式（后续任务）：`micLoop` 每 100ms 帧切 3 个 512 块喂 VAD，概率>0.5 连续 N 块判定开始说话、<0.5 连续 M 块判定静音，用于控制 PCM 累积起点/终点（替代/增强现有 CTC 无 VAD 的问题）。
+
+### 6.4 App 集成：VAD 结果 TextView 实时展示（12-26 已完成）
+
+- **模型**：`models/silero_vad.mnn`（1.25MB）放入 `app/app/src/main/assets/`，内存加载不落盘
+- **JNI**：`app/app/src/main/cpp/jni_vad.cpp` + `VadJni.java`
+  - `nativeVadCreate(assets)`：assets 读 `silero_vad.mnn`，MNN 单线程 session（与 asr_jni 同库）
+  - `nativeVadProcess(handle, pcm, offset, len)`：喂任意长度 PCM（100ms=1600 点），内部按 512 点切块、64 点滚动 context、`stateN` 回填 state，返回最近一块语音概率 [0,1]
+  - `nativeVadDestroy(handle)`
+- **链路位置**：`MainActivity.micLoop` 中每 100ms 帧依次 SpeexDSP 降噪 → AGC → VAD → 波形/识别累积（VAD 与识别同信号）
+- **UI**：波形下方新增 `vad_text` TextView，带迟滞防抖——概率>0.5 连续 3 帧（≈300ms）判定"说话中"（绿色），<0.5 连续 6 帧回落"静音"（灰色），每帧刷新概率值
+- **生命周期**：与 SpeexDSP 一致，micLoop 内创建/销毁（micThread 专属，无跨线程竞争）
+
+真机实测（设备 3B6F6BE8GCL06067，Android 14）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 静音环境 | "VAD：静音（概率 0.06）"，灰色 |
+| 对麦克风说话 | "VAD：说话中（概率 0.59+）"，绿色，与波形起伏一致 |
+| 引擎加载 | assets 内存加载即就绪，无异常日志 |
+
+## 7. 常见问题
 
 | 现象 | 原因 / 解决 |
 | --- | --- |
@@ -285,10 +364,11 @@ bash scripts/build_speexdsp_android.sh          # 默认 arm64-v8a，静态库 +
 | MNN 交叉编译 `std::sqrt` 报错 | `-DCMAKE_CXX_FLAGS="-include cmath"`（build_mnn_android.sh 已含） |
 | verify 脚本输出混入 MNN 库信息 | MNN 打印进 stdout，脚本取最后一行为识别文本 |
 
-## 7. 依赖与外部资源（只读引用，不修改）
+## 8. 依赖与外部资源（只读引用，不修改）
 
 - MNN 源码/转换工具：`/home/leixian/workspaces/projects/AIInfer/MNN`
 - ONNX 模型与词表：`/home/leixian/workspaces/projects/ASR`
 - 测试音频：ST-CMDS（`/media/leixian/Ventoy/DataSets/asr_datasets/`）
 - conda 参考环境：`env_MNN`
 - SpeexDSP 源码：`third_party/speexdsp`（`scripts/build_speexdsp_android.sh` 自动 clone，不入库）
+- silero-vad ONNX 模型：github `snakers4/silero-vad`（MIT，转换脚本 `scripts/silero_vad_convert.py`；MNN 产物 `models/silero_vad.mnn`）
