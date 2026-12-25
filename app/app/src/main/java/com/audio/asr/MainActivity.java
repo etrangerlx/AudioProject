@@ -16,6 +16,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -32,8 +33,13 @@ public class MainActivity extends AppCompatActivity {
     private Button sampleBtn;
 
     private AudioRecord recorder;
-    private volatile boolean recording = false;
-    private Thread recordThread;
+    private volatile boolean micRunning = false;    // 进入界面即开启，驱动实时波形
+    private volatile boolean capturing = false;     // 点击“开始录音”后累积 PCM 用于识别
+    private volatile long captureDeadline = 0;
+    private Thread micThread;
+
+    private final ArrayList<Short> pcmBuf = new ArrayList<>();
+    private final Object pcmLock = new Object();
 
     private long engineHandle = 0;
     private final ExecutorService inferExecutor = Executors.newSingleThreadExecutor();
@@ -45,13 +51,13 @@ public class MainActivity extends AppCompatActivity {
 
         statusText = findViewById(R.id.status_text);
         resultText = findViewById(R.id.result_text);
+        waveformView = findViewById(R.id.waveform);
         recordBtn = findViewById(R.id.btn_record);
         sampleBtn = findViewById(R.id.btn_sample);
-        waveformView = findViewById(R.id.waveform);
 
         recordBtn.setOnClickListener(v -> {
-            if (recording) stopRecording();
-            else startRecording();
+            if (capturing) stopCapture();
+            else startCapture();
         });
         sampleBtn.setOnClickListener(v -> recognizeSample());
 
@@ -65,6 +71,7 @@ public class MainActivity extends AppCompatActivity {
                     new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD);
             return;
         }
+        startMic();
         initEngine();
     }
 
@@ -74,11 +81,137 @@ public class MainActivity extends AppCompatActivity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_RECORD) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startMic();
                 initEngine();
             } else {
                 statusText.setText(R.string.status_no_permission);
             }
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (hasMicPermission()) startMic();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopMic();
+    }
+
+    private boolean hasMicPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    // ==================== 麦克风常驻线程：实时波形 + 按需累积 ====================
+
+    private void startMic() {
+        if (micRunning) return;
+        micRunning = true;
+        micThread = new Thread(this::micLoop, "mic-thread");
+        micThread.start();
+    }
+
+    private void stopMic() {
+        micRunning = false;
+        capturing = false;
+        if (micThread != null) {
+            micThread.interrupt();
+            micThread = null;
+        }
+    }
+
+    private void micLoop() {
+        final int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuf <= 0) {
+            micRunning = false;
+            runOnUiThread(() -> statusText.setText(
+                    getString(R.string.status_record_error, "minBufferSize<=0")));
+            return;
+        }
+        final AudioRecord r = new AudioRecord(MediaRecorder.AudioSource.MIC,
+                SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 4);
+        if (r.getState() != AudioRecord.STATE_INITIALIZED) {
+            micRunning = false;
+            r.release();
+            runOnUiThread(() -> statusText.setText(
+                    getString(R.string.status_record_error, "init failed")));
+            return;
+        }
+        recorder = r;
+        try {
+            r.startRecording();
+        } catch (IllegalStateException e) {
+            micRunning = false;
+            r.release();
+            recorder = null;
+            runOnUiThread(() -> statusText.setText(
+                    getString(R.string.status_record_error, "start failed")));
+            return;
+        }
+
+        final short[] chunk = new short[1600];  // 100ms
+        while (micRunning) {
+            final int n = r.read(chunk, 0, chunk.length);
+            if (n > 0) {
+                waveformView.addPcmFrame(chunk, 0, n);
+                if (capturing) {
+                    synchronized (pcmLock) {
+                        for (int i = 0; i < n; ++i) pcmBuf.add(chunk[i]);
+                    }
+                    if (System.currentTimeMillis() >= captureDeadline) {
+                        runOnUiThread(() -> {
+                            if (capturing) stopCapture();
+                        });
+                    }
+                }
+            }
+        }
+        if (r.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+            try { r.stop(); } catch (IllegalStateException ignored) {}
+        }
+        r.release();
+        recorder = null;
+    }
+
+    // ==================== 录音控制（仅控制是否累积识别数据） ====================
+
+    private void startCapture() {
+        if (engineHandle == 0) {
+            Toast.makeText(this, R.string.msg_engine_not_ready, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        synchronized (pcmLock) {
+            pcmBuf.clear();
+        }
+        capturing = true;
+        captureDeadline = System.currentTimeMillis() + MAX_RECORD_MS;
+        recordBtn.setText(R.string.btn_stop);
+        statusText.setText(R.string.status_recording);
+        resultText.setText("");
+    }
+
+    private void stopCapture() {
+        if (!capturing) return;
+        capturing = false;
+        recordBtn.setText(R.string.btn_record);
+        final short[] pcm;
+        synchronized (pcmLock) {
+            pcm = new short[pcmBuf.size()];
+            for (int i = 0; i < pcm.length; ++i) pcm[i] = pcmBuf.get(i);
+            pcmBuf.clear();
+        }
+        if (pcm.length == 0) {
+            statusText.setText(R.string.status_ready);
+            return;
+        }
+        statusText.setText(getString(R.string.status_infer, pcm.length));
+        recognize(pcm);
     }
 
     private void initEngine() {
@@ -99,80 +232,21 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void startRecording() {
-        if (engineHandle == 0) {
-            Toast.makeText(this, R.string.msg_engine_not_ready, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        final int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        if (minBuf <= 0) {
-            statusText.setText(getString(R.string.status_record_error, "minBufferSize<=0"));
-            return;
-        }
-        recorder = new AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4);
-        if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
-            statusText.setText(getString(R.string.status_record_error, "init failed"));
-            recorder.release();
-            recorder = null;
-            return;
-        }
-        recording = true;
-        recordBtn.setText(R.string.btn_stop);
-        statusText.setText(R.string.status_recording);
-        resultText.setText("");
-        waveformView.reset();
-
-        final long deadline = System.currentTimeMillis() + MAX_RECORD_MS;
-        recordThread = new Thread(() -> {
-            final java.util.ArrayList<Short> buf = new java.util.ArrayList<>();
-            final short[] chunk = new short[1600];  // 100ms
-            recorder.startRecording();
-            while (recording && System.currentTimeMillis() < deadline) {
-                final int n = recorder.read(chunk, 0, chunk.length);
-                if (n > 0) {
-                    synchronized (buf) {
-                        for (int i = 0; i < n; ++i) buf.add(chunk[i]);
-                    }
-                    waveformView.addPcmFrame(chunk, 0, n);
-                }
-            }
-            if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                recorder.stop();
-            }
-            recorder.release();
-            recorder = null;
-            final short[] pcm;
-            synchronized (buf) {
-                pcm = new short[buf.size()];
-                for (int i = 0; i < pcm.length; ++i) pcm[i] = buf.get(i);
-            }
-            runOnUiThread(() -> statusText.setText(getString(R.string.status_infer, pcm.length)));
-            recognize(pcm);
-        }, "record-thread");
-        recordThread.start();
-    }
-
-    private void stopRecording() {
-        recording = false;
-        recordBtn.setText(R.string.btn_record);
-    }
-
     private void recognize(final short[] pcm) {
         if (engineHandle == 0 || pcm.length == 0) return;
         final long h = engineHandle;
-        final long t0 = System.currentTimeMillis();
-        final String text = AsrJni.nativeRecognize(h, pcm, SAMPLE_RATE);
-        final long cost = System.currentTimeMillis() - t0;
-        runOnUiThread(() -> {
-            statusText.setText(getString(R.string.status_done, cost));
-            if (text == null || text.trim().isEmpty()) {
-                resultText.setText(R.string.result_empty);
-            } else {
-                resultText.setText(text);
-            }
-            recordBtn.setText(R.string.btn_record);
+        inferExecutor.execute(() -> {
+            final long t0 = System.currentTimeMillis();
+            final String text = AsrJni.nativeRecognize(h, pcm, SAMPLE_RATE);
+            final long cost = System.currentTimeMillis() - t0;
+            runOnUiThread(() -> {
+                statusText.setText(getString(R.string.status_done, cost));
+                if (text == null || text.trim().isEmpty()) {
+                    resultText.setText(R.string.result_empty);
+                } else {
+                    resultText.setText(text);
+                }
+            });
         });
     }
 
@@ -198,7 +272,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        recording = false;
+        stopMic();
         if (engineHandle != 0) {
             AsrJni.nativeDestroy(engineHandle);
             engineHandle = 0;
