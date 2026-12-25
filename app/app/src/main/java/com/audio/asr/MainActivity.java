@@ -7,6 +7,7 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Bundle;
+import android.util.Log;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -156,9 +157,19 @@ public class MainActivity extends AppCompatActivity {
         }
 
         final short[] chunk = new short[1600];  // 100ms
+        // SpeexDSP 预处理：10ms 子帧（16k 下 160 点，官方建议 10-20ms），默认开启降噪
+        final long dsp = DspJni.nativeDspCreate(SAMPLE_RATE, SAMPLE_RATE / 100);
+        int dspLogCounter = 0;
         while (micRunning) {
             final int n = r.read(chunk, 0, chunk.length);
             if (n > 0) {
+                // 每 2 秒记录一次降噪前后 RMS，用于验证 SpeexDSP 链路生效
+                final boolean logDsp = dsp != 0 && ++dspLogCounter >= 20;
+                if (logDsp) dspLogCounter = 0;
+                final double rmsBefore = logDsp ? pcmRms(chunk, n) : 0;
+                if (dsp != 0) DspJni.nativeDspProcessFrame(dsp, chunk, 0, n);
+                if (logDsp) Log.i("speex_dsp", String.format("rms before=%.1f after=%.1f",
+                        rmsBefore, pcmRms(chunk, n)));
                 agcApply(chunk, n);
                 waveformView.addPcmFrame(chunk, 0, n);
                 if (capturing) {
@@ -173,6 +184,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }
+        if (dsp != 0) DspJni.nativeDspDestroy(dsp);
         if (r.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
             try { r.stop(); } catch (IllegalStateException ignored) {}
         }
@@ -186,6 +198,12 @@ public class MainActivity extends AppCompatActivity {
     private static final float AGC_MAX_GAIN = 8f;
     private static final float AGC_MIN_GAIN = 0.0625f;
     private float agcGain = 1f;
+
+    private static double pcmRms(final short[] x, final int n) {
+        double sum = 0;
+        for (int i = 0; i < n; ++i) sum += (double) x[i] * x[i];
+        return Math.sqrt(sum / n);
+    }
 
     private void agcApply(final short[] chunk, final int n) {
         double sum = 0;
