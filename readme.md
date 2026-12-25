@@ -20,6 +20,7 @@ Audio_APP/
 ├── tools/asr_cli.cpp           # 命令行识别工具
 ├── scripts/                    # 转换 / 构建 / 验证脚本
 ├── models/                     # asr_ctc.mnn、vocab.txt、deploy_config.json
+├── third_party/                # 第三方源码（脚本自动 clone，不入库：speexdsp）
 ├── app/                        # Android 工程（Gradle 7.5 + AGP 7.4.2）
 └── android-sdk/                # 工程内 SDK（platforms/build-tools/cmake/ndk/jdk17）
 ```
@@ -235,6 +236,7 @@ App 功能：
 - **实时波形展示**：自定义 `WaveformView`，进入界面即常驻 `AudioRecord`（onResume 启动 / onPause 停止），每 100ms 帧计算 RMS 振幅（×4 归一化限幅），滚动柱状波形持续显示（96dp），无需点击录音
 - **开始录音 / 停止录音**：仅控制是否累积 PCM 用于识别（`capturing` 开关），16kHz 单声道 PCM16，上限 30s 自动停止
 - **AGC 防截断**：音频源用 `VOICE_RECOGNITION`（ASR 标准源，增益平直）；软件 AGC 每 100ms 帧归一 RMS 至 0.12 满量程（增益范围 1/16~8，峰值限幅 0.95），音量突增立即压低、回落缓慢释放，避免大音量削波致 fbank 特征失真、CTC 提前截断
+- **SpeexDSP 降噪**：每 100ms 录音帧先经 `speex_preprocess` 噪声抑制（10ms 子帧、默认 -15dB 抑噪），再做 AGC 归一；详见第 5 节
 - **识别示例音频**：debug 版入口，识别 assets 内 `test.wav`（与录音同一条链路）
 - 状态行：引擎加载中 / 就绪 / 失败原因 / 识别耗时；结果区显示中文文本，空结果提示“未识别到语音”
 
@@ -247,7 +249,32 @@ App 功能：
 | 麦克风录音 → 识别展示 | 正常输出（环境音为乱码属 CTC 无 VAD 正常现象），不崩溃 | 115ms |
 | 实时波形（设备 3B6F6BE8GCL06067，PLC110） | 录音时蓝色柱状波形随语音滚动，静音显示中轴圆点，识别正常 | 21ms |
 
-## 5. 常见问题
+## 5. SpeexDSP 集成（语音信号处理）
+
+结论：**SpeexDSP 可用 NDK 编译为 Android 原生库供 App 调用**——纯 C 实现、无外部依赖、自带 CMake 构建（上游 `CMakeLists.txt`），交叉编译一次通过（NDK r25b / API 24 / arm64-v8a）。本工程已将其**噪声抑制**接入录音链路。
+
+### 5.1 独立交叉编译（验证用，可选）
+
+```bash
+bash scripts/build_speexdsp_android.sh          # 默认 arm64-v8a，静态库 + 动态库
+# 产物: .build/speexdsp-android/arm64-v8a/static/libspeexdsp.a
+#       .build/speexdsp-android/arm64-v8a/shared/libspeexdsp.so
+```
+
+源码 `third_party/speexdsp` 缺失时脚本自动 clone（github 直连失败走 127.0.0.1:7897 代理）。动态库可放入任意 Android 工程 jniLibs 后 `System.loadLibrary("speexdsp")` 调用；本工程 App 采用源码集成（5.2），无需预编译产物。
+
+### 5.2 App 集成（源码编译 + JNI）
+
+- `app/app/src/main/cpp/CMakeLists.txt`：`add_subdirectory(third_party/speexdsp)` 编译为静态库（开 PIC）链入 `libasr_jni.so`；源码目录可用 `-DSPEEXDSP_DIR` 覆盖
+- `app/app/src/main/cpp/jni_dsp.cpp` + `DspJni.java`：预处理器封装
+  - `nativeDspCreate(sampleRate, frameSize)`：创建 `SpeexPreprocessState`（默认 denoise 开启、AGC/VAD/dereverb 关闭——增益归一仍由 App 软件 AGC 负责，二者互补）
+  - `nativeDspProcessFrame(handle, pcm, offset, len)`：按 frameSize 切子帧原地降噪（官方建议 10-20ms/帧，16k 下 160 点；不足一帧的尾部不处理）
+  - `nativeDspDestroy(handle)`
+- 录音链路（`MainActivity.micLoop`）：每 100ms 帧 → SpeexDSP 降噪 → 软件 AGC 归一 → 波形显示 / 识别累积
+
+回声消除（`speex_echo_*`）、重采样（`speex_resampler_*`）、jitter buffer 等模块可按同样方式封装扩展。
+
+## 6. 常见问题
 
 | 现象 | 原因 / 解决 |
 | --- | --- |
@@ -258,9 +285,10 @@ App 功能：
 | MNN 交叉编译 `std::sqrt` 报错 | `-DCMAKE_CXX_FLAGS="-include cmath"`（build_mnn_android.sh 已含） |
 | verify 脚本输出混入 MNN 库信息 | MNN 打印进 stdout，脚本取最后一行为识别文本 |
 
-## 6. 依赖与外部资源（只读引用，不修改）
+## 7. 依赖与外部资源（只读引用，不修改）
 
 - MNN 源码/转换工具：`/home/leixian/workspaces/projects/AIInfer/MNN`
 - ONNX 模型与词表：`/home/leixian/workspaces/projects/ASR`
 - 测试音频：ST-CMDS（`/media/leixian/Ventoy/DataSets/asr_datasets/`）
 - conda 参考环境：`env_MNN`
+- SpeexDSP 源码：`third_party/speexdsp`（`scripts/build_speexdsp_android.sh` 自动 clone，不入库）
