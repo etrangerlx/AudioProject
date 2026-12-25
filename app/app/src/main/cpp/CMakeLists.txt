@@ -20,7 +20,7 @@ add_subdirectory("${SPEEXDSP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/speexdsp" EXCLUD
 set_target_properties(speexdsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 set(SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../sdk")
-add_library(asr_jni SHARED jni_asr.cpp jni_dsp.cpp
+add_library(asr_jni SHARED jni_asr.cpp jni_dsp.cpp jni_vad.cpp
     ${SDK_DIR}/src/asr_sdk.cpp
     ${SDK_DIR}/src/fbank.cpp)
 target_include_directories(asr_jni PRIVATE
