@@ -16,7 +16,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cpp", required=True)
     p.add_argument("--wav", required=True)
-    p.add_argument("--onnx", default="/home/leixian/workspaces/projects/ASR/models/asr_ctc.onnx")
+    p.add_argument("--onnx", default="/home/leixian/workspaces/projects/PytorchProject/models/asr_ctc.onnx")
     args = p.parse_args()
 
     with open(args.cpp, "rb") as f:

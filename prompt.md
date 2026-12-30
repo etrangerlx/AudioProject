@@ -15,3 +15,6 @@ ASR onnx 模型:/workspace/project/PytorchProject/models
 4. https://github.com/snakers4/silero-vad 项目能否在android上运行，用于语音信号的静音检测
 # 任务(2026-12-26)
 1. android UI 新建一个textview显示当前VAD结果
+# 任务(2026-12-30)
+1. ASR onnx 模型更新了，帮我把模型更新到android app上
+2. /media/leixian/Ventoy/models/whisper-tiny 帮我把whisper以mnn部署到android app上

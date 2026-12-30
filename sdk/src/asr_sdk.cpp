@@ -16,7 +16,7 @@ namespace {
 
 constexpr int kBlankId = 0;
 constexpr int kTargetSampleRate = 16000;
-constexpr int kVocabSize = 3317;  // 仅用于校验，实际以词表行数为准
+constexpr int kVocabSize = 4398;  // 仅用于校验，实际以词表行数为准
 
 struct Vocab {
     std::vector<std::string> tokens;

@@ -88,8 +88,8 @@ bash scripts/env_check.sh   # 期望: OK=16 FAIL=0, ENV_CHECK_PASS
 
 ```bash
 bash scripts/convert_model.sh
-# 默认输入 /home/leixian/workspaces/projects/ASR/models/asr_ctc.onnx
-# 输出 models/asr_ctc.mnn，并复制 vocab.txt / deploy_config.json
+# 默认输入 /home/leixian/workspaces/projects/PytorchProject/models/asr_ctc.onnx
+# 输出 models/asr_ctc.mnn，并复制 vocab.txt / deploy_config.json 到 models/ 与 app assets
 ```
 
 模型接口（已实测）：
@@ -97,8 +97,8 @@ bash scripts/convert_model.sh
 | 项 | 值 |
 | --- | --- |
 | 输入 | `fbank` float32 `[1, T, 80]`；`input_lengths` int64 `[1]` |
-| 输出 | `log_probs` float32 `[1, T/4, 3317]`；`output_lengths` int64 `[1]` |
-| 词表 | 3317 行，首行 `<blk>`，blank_id = 0 |
+| 输出 | `log_probs` float32 `[1, T/4, 4398]`；`output_lengths` int64 `[1]` |
+| 词表 | 4398 行，首行 `<blk>`，blank_id = 0 |
 | 下采样 | 两层 stride-2 卷积，输出帧数 = ceil(ceil(T/2)/2) |
 
 数值校验（ONNX Runtime 为基准）：
@@ -110,7 +110,7 @@ export LD_LIBRARY_PATH=/home/leixian/workspaces/projects/AIInfer/MNN/build
 ./build/asr_cli --model models/asr_ctc.mnn --vocab models/vocab.txt \
     --wav "$WAV" --dump-logits /tmp/mnn_logits.bin
 $PY scripts/verify_logits.py --cpp /tmp/mnn_logits.bin --wav "$WAV"
-# 期望: top10-candidate 区 max_abs_diff ≤ 1e-3（实测 9.1e-5），argmax 无失配
+# 期望: top10-candidate 区 max_abs_diff ≤ 1e-3（实测 9.35e-5），argmax 无失配
 ```
 
 注：log_softmax 深尾部（log_prob < -30 的极小概率项）浮点实现差异可达 3e-3 量级，对解码无影响，不纳入校验。
