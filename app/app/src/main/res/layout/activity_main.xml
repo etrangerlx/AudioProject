@@ -26,6 +26,13 @@
         android:layout_marginTop="8dp"
         android:text="@string/btn_sample" />
 
+    <Button
+        android:id="@+id/btn_whisper"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="@string/btn_whisper" />
+
     <com.audio.asr.WaveformView
         android:id="@+id/waveform"
         android:layout_width="match_parent"
@@ -46,6 +53,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="24dp"
+        android:textSize="20sp"
+        android:textColor="?android:attr/textColorPrimary" />
+
+    <TextView
+        android:id="@+id/whisper_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
         android:textSize="20sp"
         android:textColor="?android:attr/textColorPrimary" />
 </LinearLayout>

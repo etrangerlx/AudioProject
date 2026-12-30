@@ -20,3 +20,6 @@ __pycache__/
 # 临时文件
 *.log
 /tmp/
+
+# Whisper 导出中间 ONNX（体积大，可用 scripts/export_whisper_onnx.py 重建）
+models/whisper_*.onnx

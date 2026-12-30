@@ -30,9 +30,11 @@ public class MainActivity extends AppCompatActivity {
     private TextView statusText;
     private TextView resultText;
     private TextView vadText;
+    private TextView whisperText;
     private WaveformView waveformView;
     private Button recordBtn;
     private Button sampleBtn;
+    private Button whisperBtn;
 
     private AudioRecord recorder;
     private volatile boolean micRunning = false;    // 进入界面即开启，驱动实时波形
@@ -44,6 +46,7 @@ public class MainActivity extends AppCompatActivity {
     private final Object pcmLock = new Object();
 
     private long engineHandle = 0;
+    private long whisperHandle = 0;
     private final ExecutorService inferExecutor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -54,15 +57,18 @@ public class MainActivity extends AppCompatActivity {
         statusText = findViewById(R.id.status_text);
         resultText = findViewById(R.id.result_text);
         vadText = findViewById(R.id.vad_text);
+        whisperText = findViewById(R.id.whisper_text);
         waveformView = findViewById(R.id.waveform);
         recordBtn = findViewById(R.id.btn_record);
         sampleBtn = findViewById(R.id.btn_sample);
+        whisperBtn = findViewById(R.id.btn_whisper);
 
         recordBtn.setOnClickListener(v -> {
             if (capturing) stopCapture();
             else startCapture();
         });
         sampleBtn.setOnClickListener(v -> recognizeSample());
+        whisperBtn.setOnClickListener(v -> recognizeWhisperSample());
 
         requestPermissionAndInit();
     }
@@ -348,6 +354,37 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /** Whisper (MNN) 懒加载并识别示例音频，与 CTC 链路互不干扰 */
+    private void recognizeWhisperSample() {
+        inferExecutor.execute(() -> {
+            if (whisperHandle == 0) {
+                runOnUiThread(() -> statusText.setText(R.string.status_whisper_loading));
+                String[] err = new String[1];
+                long h = WhisperJni.createFromAssets(getAssets(), err);
+                if (h == 0) {
+                    runOnUiThread(() -> statusText.setText(getString(R.string.status_load_failed,
+                            err[0] == null ? "unknown" : err[0])));
+                    return;
+                }
+                whisperHandle = h;
+            }
+            final short[] wav = AsrJni.nativeReadWavAsset(getAssets(), "test.wav");
+            if (wav == null || wav.length == 0) {
+                runOnUiThread(() -> statusText.setText(
+                        getString(R.string.status_record_error, "read test.wav failed")));
+                return;
+            }
+            final long t0 = System.currentTimeMillis();
+            final String text = WhisperJni.nativeRecognize(whisperHandle, wav, SAMPLE_RATE);
+            final long cost = System.currentTimeMillis() - t0;
+            runOnUiThread(() -> {
+                statusText.setText(getString(R.string.status_whisper_done, cost));
+                whisperText.setText(text == null || text.trim().isEmpty()
+                        ? getString(R.string.result_empty) : text);
+            });
+        });
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -355,6 +392,10 @@ public class MainActivity extends AppCompatActivity {
         if (engineHandle != 0) {
             AsrJni.nativeDestroy(engineHandle);
             engineHandle = 0;
+        }
+        if (whisperHandle != 0) {
+            WhisperJni.nativeDestroy(whisperHandle);
+            whisperHandle = 0;
         }
         inferExecutor.shutdown();
     }

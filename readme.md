@@ -353,6 +353,43 @@ LD_LIBRARY_PATH=<libMNN目录> ./vad_cli \
 | 对麦克风说话 | "VAD：说话中（概率 0.59+）"，绿色，与波形起伏一致 |
 | 引擎加载 | assets 内存加载即就绪，无异常日志 |
 
+## 6.5 Whisper-tiny (MNN) 部署与 App 集成（12-30 已完成）
+
+模型来源：`/media/leixian/Ventoy/models/whisper-tiny`（HF `openai/whisper-tiny`，4 层 encoder/decoder、d_model=384、80 mel、51865 词表）。
+
+**转换流程**（`scripts/export_whisper_onnx.py`，导出后可按下面命令转 MNN）：
+
+```bash
+PYTHONPATH=/tmp/pylibs $PY scripts/export_whisper_onnx.py
+MNN=/home/leixian/workspaces/projects/AIInfer/MNN/build/MNNConvert
+$MNN -f ONNX --modelFile models/whisper_encoder.onnx \
+     --MNNModel models/whisper_encoder.mnn --optimizeLevel 1 --weightQuantBits 8
+$MNN -f ONNX --modelFile models/whisper_decoder.onnx \
+     --MNNModel models/whisper_decoder.mnn --optimizeLevel 1 --weightQuantBits 8
+cp models/whisper_*.mnn models/whisper_mel_filters.bin models/whisper_pos_emb.bin \
+   models/whisper_vocab.txt app/app/src/main/assets/
+```
+
+拆成两个 ONNX 图以规避 MNN 对动态控制流/动态 cache 长度的限制：
+
+| 模型 | 输入 | 输出 |
+| --- | --- | --- |
+| encoder | `mel` float32 `[1,80,3000]` | `cross_k`, `cross_v` float32 `[4,1,6,1500,64]` |
+| decoder | `tokens` int64 `[1,1]`、`self_k/self_v` `[4,1,6,448,64]`、`cross_k/cross_v` `[4,1,6,1500,64]`、`attn_mask` `[1,1,1,449]`、`pos_emb` `[1,1,384]` | `logits` `[1,1,51865]`、`self_k_new/self_v_new` `[4,1,6,449,64]` |
+
+- KV cache 固定 448 槽 + additive mask 选择有效历史与当前 token，全静态形状，避免 MNN 动态 `resizeTensor` 计算错误。
+- `attn_mask` / `pos_emb` 由 C++ 侧构造，ONNX 内无 `If`/动态 `arange`/`Gather` 索引。
+- 8-bit 权重量化后 `encoder 11MB + decoder 104MB`（fp32 共 220MB），APK 约 100MB。
+
+**C++ SDK**（`sdk/include/whisper_sdk.h`、`sdk/src/whisper_sdk.cpp`）与 JNI（`jni_whisper.cpp`、`WhisperJni.java`）：
+
+- 前端严格复刻 HF `WhisperFeatureExtractor`：16k 单声道补/截 30s、reflect pad 200、周期 Hann(400)、STFT hop 160、80 维 mel 滤波器（`whisper_mel_filters.bin`，`[80,201]`）、`log10` 后截断 `max-8` 再 `(x+4)/4`。
+- 解码：forced ids `<|startoftranscript|> <|zh|> <|transcribe|> <|notimestamps|>`，贪心 + `suppress_tokens`，遇 `<|endoftext|>` 停止。
+- 输出：GPT-2 byte-level BPE 反解（`whisper_vocab.txt` + 代码内 `bytes_to_unicode` 逆表）。
+- 宿主验证：`g++ -std=c++17 -I sdk/include -I <MNN>/include tools/whisper_cli.cpp sdk/src/whisper_sdk.cpp -L <MNN>/build -lMNN -o build/whisper_cli && ./build/whisper_cli app/app/src/main/assets/test.wav models`。
+
+**一致性验证**：宿主 fp32 / int8 MNN 与 transformers `generate()` 的 token 序列完全相同，示例音频输出「身為黃金是個秀鄉朋友」；App 新增「Whisper 识别示例」按钮（懒加载引擎，与 CTC 链路独立），真机识别耗时 ~2.9s，输出一致。
+
 ## 7. 常见问题
 
 | 现象 | 原因 / 解决 |
@@ -367,7 +404,7 @@ LD_LIBRARY_PATH=<libMNN目录> ./vad_cli \
 ## 8. 依赖与外部资源（只读引用，不修改）
 
 - MNN 源码/转换工具：`/home/leixian/workspaces/projects/AIInfer/MNN`
-- ONNX 模型与词表：`/home/leixian/workspaces/projects/ASR`
+- ONNX 模型与词表：`/home/leixian/workspaces/projects/PytorchProject/models`（CTC）、`/media/leixian/Ventoy/models/whisper-tiny`（Whisper）
 - 测试音频：ST-CMDS（`/media/leixian/Ventoy/DataSets/asr_datasets/`）
 - conda 参考环境：`env_MNN`
 - SpeexDSP 源码：`third_party/speexdsp`（`scripts/build_speexdsp_android.sh` 自动 clone，不入库）

@@ -4,6 +4,9 @@
     <string name="btn_record">开始录音</string>
     <string name="btn_stop">停止录音</string>
     <string name="btn_sample">识别示例音频</string>
+    <string name="btn_whisper">Whisper 识别示例</string>
+    <string name="status_whisper_loading">Whisper 模型加载中…</string>
+    <string name="status_whisper_done">Whisper 识别完成，耗时 %1$d ms</string>
     <string name="status_loading">引擎加载中…</string>
     <string name="status_ready">引擎就绪，请开始录音</string>
     <string name="status_recording">录音中…（再次点击停止，最长 30 秒）</string>
